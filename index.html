@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow,noarchive"><meta name="referrer" content="no-referrer"><meta name="theme-color" content="#29342d"><title>Интерактивный план квартиры</title>
+<style>*{box-sizing:border-box}html,body{height:100%;margin:0;background:#f5f3eb;color:#29342d}body{font:17px/1.5 system-ui,sans-serif}#message{position:absolute;inset:0;display:grid;place-content:center;text-align:center;padding:22px}iframe{display:block;width:100%;height:100%;border:0}#message[hidden],iframe[hidden]{display:none}</style></head>
+<body><div id="message" role="status">Открываем план квартиры…</div><iframe title="План квартиры и интерьерные виды" hidden></iframe>
+<script>
+(async()=>{
+  const message=document.querySelector('#message'),frame=document.querySelector('iframe');
+  try {
+    const encoded=location.hash.slice(1).split('/')[0];
+    if(!/^[A-Za-z0-9_-]{22}$/.test(encoded))throw Error('Откройте полную ссылку на план, которую вам переслали.');
+    const raw=Uint8Array.from(atob(encoded.replaceAll('-','+').replaceAll('_','/')+'=='),v=>v.charCodeAt(0));
+    const key=await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['decrypt']);
+    async function read(name) {
+      const response=await fetch(name);
+      if(!response.ok)throw Error('Не удалось загрузить план. Обновите страницу.');
+      const bytes=new Uint8Array(await response.arrayBuffer());
+      return crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.subarray(0,12)},key,bytes.subarray(12));
+    }
+    const cache=new Map();
+    window.galleryAsset=(name)=>{
+      if(!cache.has(name)){
+        const type=name.endsWith('.p')?'image/png':'image/jpeg';
+        cache.set(name,read(name).then(bytes=>URL.createObjectURL(new Blob([bytes],{type}))).catch(error=>{cache.delete(name);throw error}));
+      }
+      return cache.get(name);
+    };
+    const source=new TextDecoder().decode(await read('./m/ec863b9e37f0f8d201a370cda47e.d'));
+    frame.srcdoc=source;
+    frame.hidden=false;message.hidden=true;
+  } catch(error){message.textContent=error.name==='OperationError'?'Ссылка неполная или изменилась. Откройте исходное сообщение со ссылкой.':error.message||'Не удалось открыть план. Обновите страницу.';}
+})();
+</script></body></html>
