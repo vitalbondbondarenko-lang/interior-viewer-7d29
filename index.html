@@ -29,7 +29,7 @@ iframe{display:block;width:100%;height:100%;border:0}#stage{position:absolute;in
    }
    return imageCache.get(name);
  };
- const descriptor=JSON.parse(new TextDecoder().decode(await openAsset('m/6fc76b9b79e958b56f795361b967.s')));
+ const descriptor=JSON.parse(new TextDecoder().decode(await openAsset('m/371648b18065cc3b2c102a45e02d.s')));
  const tour=async name=>{
    const record=descriptor.tour[name];
    const chunks=await Promise.all(record.parts.map(openAsset));
@@ -37,74 +37,188 @@ iframe{display:block;width:100%;height:100%;border:0}#stage{position:absolute;in
    if(!globalThis.DecompressionStream)throw Error('Для 3D-тура откройте ссылку в обновлённом браузере.');
    return new Response(blob.stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
  };
- return {manifest:descriptor,gallery:new TextDecoder().decode(await openAsset(descriptor.gallery)),image,tour};
+ return {manifest:descriptor,gallery:async()=>new TextDecoder().decode(await openAsset(descriptor.gallery)),image,tour};
 }
 </script>
-<script>
-(async function(){
- const gallery=document.getElementById('gallery'),stage=document.getElementById('stage'),status=document.getElementById('status');
- const back=document.getElementById('back'),retry=document.getElementById('retry');
- const route=()=>location.hash.slice(1).split('/');
- let tourFrame=null,loading=false,ticket=0,manifest,sessionToken;
- const decoder=new TextDecoder();
- function showStage(text,canClose=false,canRetry=false){
-   status.textContent=text;stage.hidden=false;back.hidden=!canClose;retry.hidden=!canRetry;
- }
- function routeUrl(room,tour){
-   const parts=route();return location.pathname+location.search+'#'+parts[0]+'/'+room+(tour?'/tour':'');
- }
- function validRoom(id){return manifest.rooms.includes(id)||id==='stairs-2'}
- function sync(){
-   if(!manifest)return;
-   if(route()[0]!==sessionToken){location.reload();return}
-   if(route()[2]==='tour'){if(!tourFrame&&!loading)startTour();return}
-   const hadTour=Boolean(tourFrame||loading||!back.hidden);
-   ticket++;loading=false;
-   if(tourFrame){
-     try{tourFrame.contentWindow.dispatchEvent(new Event('pagehide'))}catch{}
-     tourFrame.remove();tourFrame=null;
-   }
-   stage.hidden=true;gallery.hidden=false;
-   if(hadTour)gallery.contentDocument?.getElementById('open-tour')?.focus({preventScroll:true});
- }
- async function startTour(){
-   const current=++ticket;loading=true;
-   gallery.hidden=true;showStage('Открываем 3D-тур…',true);
-   try{
-     const html=decoder.decode(await window.tourRead('viewer'));
-     if(current!==ticket)return;
-     const frame=document.createElement('iframe');
-     frame.id='tour';frame.title='3D-тур по квартире';frame.allow='fullscreen';frame.allowFullscreen=true;
-     frame.srcdoc=html;
-     frame.addEventListener('load',()=>{if(frame!==tourFrame)return;stage.hidden=true;frame.focus()},{once:true});
-     tourFrame=frame;document.body.insertBefore(frame,stage);
-   }catch(e){if(current===ticket)showStage('Не удалось загрузить 3D-тур.',true,true)}
-   finally{if(current===ticket)loading=false}
- }
- window.tourOpen=()=>{
-   if(route()[2]==='tour')return;
-   const current=route()[1],room=validRoom(current)?current:'hall';
-   history.pushState({apartmentTourFrom:room},'',routeUrl(room,true));sync();
- };
- window.tourClose=(target)=>{
-   const room=validRoom(target)?target:(validRoom(route()[1])?route()[1]:'hall');
-   if(route()[2]!=='tour')return;
-   if(!target&&history.state?.apartmentTourFrom===room){history.back();return}
-   history.replaceState(null,'',routeUrl(room,false));
-   sync();window.dispatchEvent(new Event('hashchange'));
- };
- back.onclick=()=>window.tourClose();retry.onclick=()=>{if(route()[2]==='tour'&&manifest)startTour();else location.reload()};
- try{
-   const api=await connectGallery();
-   manifest=api.manifest;sessionToken=route()[0];
-   window.galleryAsset=api.image;
-   window.tourRead=async name=>{
-     if(!Object.hasOwn(manifest.tour,name))throw Error('Неизвестный ресурс тура');
-     return api.tour(name);
-   };
-   gallery.srcdoc=api.gallery;gallery.hidden=false;stage.hidden=true;
-   window.addEventListener('hashchange',sync);window.addEventListener('popstate',sync);sync();
- }catch(e){showStage(e.name==='OperationError'?'Ссылка неполная или изменилась. Откройте полную ссылку из сообщения.':(e.message||'Не удалось открыть галерею.'),false,true)}
+<script>function restoreGeometry(buffer,slices){
+  if(!slices?.length)return buffer;
+  const bytes=new Uint8Array(buffer);
+  const largest=slices.reduce((n,s)=>Math.max(n,s[1]*s[2]),0);
+  const scratch=new Uint8Array(largest);
+  for(const [start,rows,stride,delta] of slices){
+    const length=rows*stride;
+    if(start<0||start+length>bytes.length||stride<1||rows<1)throw Error('Повреждён файл 3D-модели');
+    scratch.set(bytes.subarray(start,start+length));
+    for(let channel=0;channel<stride;channel++){
+      let v=0;
+      for(let row=0;row<rows;row++){
+        const value=scratch[channel*rows+row];
+        v=delta?(v+value)&255:value;
+        bytes[start+row*stride+channel]=v;
+      }
+    }
+  }
+  return buffer;
+}
+
+async function unpackGeometry(buffer, slices) {
+  if (!slices?.length) return buffer;
+  const script = restoreGeometry.toString() + ';onmessage=e=>{const b=restoreGeometry(e.data[0],e.data[1]);postMessage(b,[b]);}';
+  let worker, url;
+  try {
+    url=URL.createObjectURL(new Blob([script],{type:'text/javascript'}));
+    worker=new Worker(url);
+  } catch {
+    if(url)URL.revokeObjectURL(url);
+    return restoreGeometry(buffer,slices);
+  }
+  try {
+    return await new Promise((resolve,reject)=>{
+      worker.onmessage=e=>resolve(e.data);
+      worker.onerror=()=>reject(Error('Не удалось распаковать модель'));
+      worker.postMessage([buffer,slices],[buffer]);
+    });
+  } finally {
+    worker.terminate();
+    URL.revokeObjectURL(url);
+  }
+}
+
+(async function () {
+  const gallery = document.querySelector('#gallery');
+  const stage = document.querySelector('#stage');
+  const status = document.querySelector('#status');
+  const back = document.querySelector('#back');
+  const retry = document.querySelector('#retry');
+  const decoder = new TextDecoder();
+  let api, token, photoFrame, walkFrame, gallerySource;
+  let activeMode = '', generation = 0;
+  const walkDownloads = new Map();
+  function prepareWalk(name) {
+    if (!walkDownloads.has(name)) {
+      const task=api.tour(name).then(buffer => name === 'model' ? unpackGeometry(buffer,api.manifest.tour[name].slices) : buffer);
+      walkDownloads.set(name,task);
+      task.catch(()=>{if(walkDownloads.get(name)===task)walkDownloads.delete(name);});
+    }
+    return walkDownloads.get(name);
+  }
+
+  const parts = () => location.hash.slice(1).split('/');
+  const mode = () => parts()[2] !== 'tour' ? 'plan' : parts()[3] === 'walk' ? 'walk' : 'photos';
+  const valid = id => api.manifest.rooms.includes(id) || id === 'stairs-2';
+  function navigate(room, next, replace = false) {
+    const name = valid(room) ? room : 'hall';
+    const suffix = next === 'plan' ? '' : next === 'walk' ? '/tour/walk' : '/tour';
+    const url = location.pathname + location.search + '#' + token + '/' + name + suffix;
+    history[replace ? 'replaceState' : 'pushState'](null, '', url);
+    window.dispatchEvent(new Event('hashchange'));
+  }
+  function announce(message, recover = true, canRetry = false) {
+    status.textContent = message;
+    stage.hidden = false;
+    retry.hidden = !canRetry;
+    back.hidden = !recover;
+  }
+  function removeWalk() {
+    if (!walkFrame) return;
+    try { walkFrame.contentWindow.dispatchEvent(new Event('pagehide')); } catch {}
+    walkFrame.remove();
+    walkFrame = null;
+  }
+  function removePhotos() {
+    if (!photoFrame) return;
+    photoFrame.contentWindow.photoControls?.destroy();
+    photoFrame.remove();
+    photoFrame = null;
+  }
+  function frame(id, title) {
+    const el = document.createElement('iframe');
+    el.id = id;
+    el.title = title;
+    return el;
+  }
+  function showPhotos() {
+    if (!photoFrame) {
+      const el = frame('photos','Фото интерьера по комнатам');
+      const room = api.manifest.photos.entry;
+      if (room?.shots[0]?.photo) api.image(room.shots[0].photo).catch(() => {});
+      const component = api.manifest.component.replace(/<\/script/gi,'<\\/script');
+      el.srcdoc = '<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body,#photo-app{height:100%;margin:0}body{background:#21231f}</style><title>Ракурсы интерьера</title><main id="photo-app"></main><script>'+component+'<\/script><script>parent.mountInteriorPhotos(window);<\/script></html>';
+      photoFrame = el;
+      document.body.insertBefore(el,stage);
+    }
+    photoFrame.hidden = false;
+    stage.hidden = true;
+    photoFrame.focus();
+  }
+  window.mountInteriorPhotos = guest => {
+    if (guest !== photoFrame?.contentWindow) return;
+    guest.photoControls = guest.mountPhotoTour(guest.document.querySelector('#photo-app'),{
+      rooms: api.manifest.photos, image: api.image,
+      onWalk: () => navigate(parts()[1], 'walk'),
+      onPlan: room => navigate(room || parts()[1], 'plan')
+    });
+  };
+  async function sync() {
+    if (!api) return;
+    if (parts()[0] !== token) return location.reload();
+    const next = mode();
+    if (next === activeMode) return;
+    activeMode = next;
+    const seq = ++generation;
+    gallery.hidden = true;
+    if (next !== 'walk') {removeWalk();walkDownloads.clear();}
+    if (photoFrame) photoFrame.hidden = true;
+    try {
+      if (next === 'photos') return showPhotos();
+      if (next === 'plan') {
+        removePhotos();
+        if (!gallery.hasAttribute('srcdoc')) {
+          announce('Открываем план квартиры…',false);
+          if (!gallerySource) gallerySource = api.gallery().catch(err=>{gallerySource=null;throw err;});
+          const html = await gallerySource;
+          if (seq !== generation) return;
+          gallery.srcdoc = html;
+        }
+        gallery.hidden = false;
+        stage.hidden = true;
+        return;
+      }
+      announce('Загружаем свободную 3D-прогулку…');
+      prepareWalk('model');
+      prepareWalk('nav');
+      const html = decoder.decode(await api.tour('viewer'));
+      if (seq !== generation) return;
+      const el = frame('tour','Свободная 3D-прогулка');
+      el.allow = 'fullscreen'; el.allowFullscreen = true;
+      el.addEventListener('load',()=>{if (el === walkFrame){stage.hidden=true;el.focus();}},{once:true});
+      el.srcdoc = html;
+      walkFrame = el;
+      document.body.insertBefore(el,stage);
+    } catch (e) {
+      if (seq === generation) announce('Не удалось открыть этот режим.',true,true);
+    }
+  }
+  window.tourOpen = () => navigate(parts()[1],'photos');
+  window.tourClose = room => navigate(room || parts()[1],'plan',true);
+  retry.onclick = () => {if(!api)return location.reload();activeMode='';sync();};
+  back.onclick = () => navigate(parts()[1], mode()==='walk' ? 'photos' : 'plan', true);
+  try {
+    api = await connectGallery();
+    token = parts()[0];
+    window.galleryAsset = api.image;
+    window.tourRead = name => {
+      if (!Object.hasOwn(api.manifest.tour,name)) throw Error('Неизвестный ресурс');
+      const task=prepareWalk(name);
+      task.then(()=>{if(walkDownloads.get(name)===task)walkDownloads.delete(name);},()=>{});
+      return task;
+    };
+    window.addEventListener('hashchange',sync);
+    window.addEventListener('popstate',sync);
+    await sync();
+  } catch(e) {
+    announce(e.name==='OperationError'?'Ссылка неполная или изменилась. Откройте полную ссылку из сообщения.':(e.message||'Не удалось открыть галерею.'),false,true);
+  }
 })();
 </script>
 </body></html>
