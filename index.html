@@ -1,32 +1,110 @@
 <!doctype html>
-<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow,noarchive"><meta name="referrer" content="no-referrer"><meta name="theme-color" content="#29342d"><title>Интерактивный план квартиры</title>
-<style>*{box-sizing:border-box}html,body{height:100%;margin:0;background:#f5f3eb;color:#29342d}body{font:17px/1.5 system-ui,sans-serif}#message{position:absolute;inset:0;display:grid;place-content:center;text-align:center;padding:22px}iframe{display:block;width:100%;height:100%;border:0}#message[hidden],iframe[hidden]{display:none}</style></head>
-<body><div id="message" role="status">Открываем план квартиры…</div><iframe title="План квартиры и интерьерные виды" hidden></iframe>
+<html lang="ru">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="robots" content="noindex,nofollow,noarchive"><meta name="referrer" content="no-referrer"><meta name="theme-color" content="#29342d"><title>Интерактивный план квартиры</title>
+<style>
+*{box-sizing:border-box}html,body{height:100%;margin:0;overflow:hidden;background:#f5f3eb;color:#29342d}body,button{font:16px/1.45 system-ui,sans-serif}
+iframe{display:block;width:100%;height:100%;border:0}#stage{position:absolute;inset:0;display:grid;place-content:center;text-align:center;padding:20px;background:#f5f3eb}
+#stage p{max-width:30em;margin:0 auto 15px}#stage button{margin:5px;padding:8px 17px;border:1px solid #8b948a;background:transparent;color:inherit;border-radius:5px;cursor:pointer}[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<iframe id="gallery" title="План квартиры и интерьерные виды" hidden></iframe>
+<div id="stage"><p role="status" id="status">Открываем план квартиры…</p><div><button type="button" id="retry" hidden>Повторить</button><button type="button" id="back" hidden>К плану</button></div></div>
+<script>async function connectGallery(){
+ const keyString=location.hash.slice(1).split('/')[0];
+ if(!/^[A-Za-z0-9_-]{22}$/.test(keyString))throw Error('Откройте полную ссылку на план, которую вам переслали.');
+ const raw=Uint8Array.from(atob(keyString.replaceAll('-','+').replaceAll('_','/')+'=='),c=>c.charCodeAt(0));
+ const key=await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['decrypt']);
+ async function openAsset(name){
+   const response=await fetch(name);
+   if(!response.ok)throw Error('Не удалось загрузить файл галереи.');
+   const bytes=new Uint8Array(await response.arrayBuffer());
+   return crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.subarray(0,12)},key,bytes.subarray(12));
+ }
+ const imageCache=new Map();
+ const image=name=>{
+   if(!imageCache.has(name)){
+     const type=name.endsWith('.p')?'image/png':'image/jpeg';
+     imageCache.set(name,openAsset(name).then(data=>URL.createObjectURL(new Blob([data],{type}))).catch(e=>{imageCache.delete(name);throw e}));
+   }
+   return imageCache.get(name);
+ };
+ const descriptor=JSON.parse(new TextDecoder().decode(await openAsset('m/8e6e12c41babd2d53cea09bc92c6.s')));
+ const tour=async name=>{
+   const record=descriptor.tour[name];
+   const chunks=await Promise.all(record.parts.map(openAsset));
+   const blob=new Blob(chunks);
+   if(!globalThis.DecompressionStream)throw Error('Для 3D-тура откройте ссылку в обновлённом браузере.');
+   return new Response(blob.stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+ };
+ return {manifest:descriptor,gallery:new TextDecoder().decode(await openAsset(descriptor.gallery)),image,tour};
+}
+</script>
 <script>
-(async()=>{
-  const message=document.querySelector('#message'),frame=document.querySelector('iframe');
-  try {
-    const encoded=location.hash.slice(1).split('/')[0];
-    if(!/^[A-Za-z0-9_-]{22}$/.test(encoded))throw Error('Откройте полную ссылку на план, которую вам переслали.');
-    const raw=Uint8Array.from(atob(encoded.replaceAll('-','+').replaceAll('_','/')+'=='),v=>v.charCodeAt(0));
-    const key=await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['decrypt']);
-    async function read(name) {
-      const response=await fetch(name);
-      if(!response.ok)throw Error('Не удалось загрузить план. Обновите страницу.');
-      const bytes=new Uint8Array(await response.arrayBuffer());
-      return crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.subarray(0,12)},key,bytes.subarray(12));
-    }
-    const cache=new Map();
-    window.galleryAsset=(name)=>{
-      if(!cache.has(name)){
-        const type=name.endsWith('.p')?'image/png':'image/jpeg';
-        cache.set(name,read(name).then(bytes=>URL.createObjectURL(new Blob([bytes],{type}))).catch(error=>{cache.delete(name);throw error}));
-      }
-      return cache.get(name);
-    };
-    const source=new TextDecoder().decode(await read('./m/5ae6c62c37a40817d56166ff5a4b.d'));
-    frame.srcdoc=source;
-    frame.hidden=false;message.hidden=true;
-  } catch(error){message.textContent=error.name==='OperationError'?'Ссылка неполная или изменилась. Откройте исходное сообщение со ссылкой.':error.message||'Не удалось открыть план. Обновите страницу.';}
+(async function(){
+ const gallery=document.getElementById('gallery'),stage=document.getElementById('stage'),status=document.getElementById('status');
+ const back=document.getElementById('back'),retry=document.getElementById('retry');
+ const route=()=>location.hash.slice(1).split('/');
+ let tourFrame=null,loading=false,ticket=0,manifest,sessionToken;
+ const decoder=new TextDecoder();
+ function showStage(text,canClose=false,canRetry=false){
+   status.textContent=text;stage.hidden=false;back.hidden=!canClose;retry.hidden=!canRetry;
+ }
+ function routeUrl(room,tour){
+   const parts=route();return location.pathname+location.search+'#'+parts[0]+'/'+room+(tour?'/tour':'');
+ }
+ function validRoom(id){return manifest.rooms.includes(id)||id==='stairs-2'}
+ function sync(){
+   if(!manifest)return;
+   if(route()[0]!==sessionToken){location.reload();return}
+   if(route()[2]==='tour'){if(!tourFrame&&!loading)startTour();return}
+   const hadTour=Boolean(tourFrame||loading||!back.hidden);
+   ticket++;loading=false;
+   if(tourFrame){
+     try{tourFrame.contentWindow.dispatchEvent(new Event('pagehide'))}catch{}
+     tourFrame.remove();tourFrame=null;
+   }
+   stage.hidden=true;gallery.hidden=false;
+   if(hadTour)gallery.contentDocument?.getElementById('open-tour')?.focus({preventScroll:true});
+ }
+ async function startTour(){
+   const current=++ticket;loading=true;
+   gallery.hidden=true;showStage('Открываем 3D-тур…',true);
+   try{
+     const html=decoder.decode(await window.tourRead('viewer'));
+     if(current!==ticket)return;
+     const frame=document.createElement('iframe');
+     frame.id='tour';frame.title='3D-тур по квартире';frame.allow='fullscreen';frame.allowFullscreen=true;
+     frame.srcdoc=html;
+     frame.addEventListener('load',()=>{if(frame!==tourFrame)return;stage.hidden=true;frame.focus()},{once:true});
+     tourFrame=frame;document.body.insertBefore(frame,stage);
+   }catch(e){if(current===ticket)showStage('Не удалось загрузить 3D-тур.',true,true)}
+   finally{if(current===ticket)loading=false}
+ }
+ window.tourOpen=()=>{
+   if(route()[2]==='tour')return;
+   const current=route()[1],room=validRoom(current)?current:'hall';
+   history.pushState({apartmentTourFrom:room},'',routeUrl(room,true));sync();
+ };
+ window.tourClose=(target)=>{
+   const room=validRoom(target)?target:(validRoom(route()[1])?route()[1]:'hall');
+   if(route()[2]!=='tour')return;
+   if(!target&&history.state?.apartmentTourFrom===room){history.back();return}
+   history.replaceState(null,'',routeUrl(room,false));
+   sync();window.dispatchEvent(new Event('hashchange'));
+ };
+ back.onclick=()=>window.tourClose();retry.onclick=()=>{if(route()[2]==='tour'&&manifest)startTour();else location.reload()};
+ try{
+   const api=await connectGallery();
+   manifest=api.manifest;sessionToken=route()[0];
+   window.galleryAsset=api.image;
+   window.tourRead=async name=>{
+     if(!Object.hasOwn(manifest.tour,name))throw Error('Неизвестный ресурс тура');
+     return api.tour(name);
+   };
+   gallery.srcdoc=api.gallery;gallery.hidden=false;stage.hidden=true;
+   window.addEventListener('hashchange',sync);window.addEventListener('popstate',sync);sync();
+ }catch(e){showStage(e.name==='OperationError'?'Ссылка неполная или изменилась. Откройте полную ссылку из сообщения.':(e.message||'Не удалось открыть галерею.'),false,true)}
 })();
-</script></body></html>
+</script>
+</body></html>
