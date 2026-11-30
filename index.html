@@ -29,7 +29,7 @@ iframe{display:block;width:100%;height:100%;border:0}#stage{position:absolute;in
    }
    return imageCache.get(name);
  };
- const descriptor=JSON.parse(new TextDecoder().decode(await openAsset('m/8e6e12c41babd2d53cea09bc92c6.s')));
+ const descriptor=JSON.parse(new TextDecoder().decode(await openAsset('m/6fc76b9b79e958b56f795361b967.s')));
  const tour=async name=>{
    const record=descriptor.tour[name];
    const chunks=await Promise.all(record.parts.map(openAsset));
